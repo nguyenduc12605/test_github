@@ -1,0 +1,218 @@
+// =============================================================================
+// i2c_av_config.v
+// Configures the Wolfson WM8731 audio codec via I2C at power-up.
+// Sends a hard-coded register sequence for:
+//   - Line-in active, 0 dB gain
+//   - Line-out active, 0 dB volume
+//   - ADC and DAC enabled
+//   - 44.1 kHz / 16-bit / Normal mode (USB mode for 12 MHz MCLK commented)
+//   - Activate codec
+// I2C clock: ~100 kHz derived from 50 MHz system clock
+// =============================================================================
+module i2c_av_config (
+    input  wire       iCLK,      // 50 MHz
+    input  wire       iRST_N,    // active-low reset
+    output reg        I2C_SCLK,
+    inout  wire       I2C_SDAT
+);
+
+// ---------------------------------------------------------------------------
+// WM8731 7-bit I2C address: 0x1A (CSB pin low on DE2)
+// ---------------------------------------------------------------------------
+localparam WM8731_ADDR = 7'h1A;
+
+// ---------------------------------------------------------------------------
+// Register init table (16-bit: [15:9]=reg addr, [8:0]=data)
+// ---------------------------------------------------------------------------
+localparam NUM_REGS = 11;
+reg [15:0] lut [0:NUM_REGS-1];
+
+initial begin
+    // R0: Left Line In  – volume 0 dB (0x17), unmute
+    lut[0]  = 16'h0097;
+    // R1: Right Line In – volume 0 dB (0x17), unmute
+    lut[1]  = 16'h0297;
+    // R2: Left Headphone Out – 0 dB
+    lut[2]  = 16'h0479;
+    // R3: Right Headphone Out – 0 dB
+    lut[3]  = 16'h0679;
+    // R4: Analogue Audio Path – DAC selected, line-in to ADC, no bypass
+    lut[4]  = 16'h0812;
+    // R5: Digital Audio Path – no de-emphasis, ADC/DAC 16-bit
+    lut[5]  = 16'h0A00;
+    // R6: Power Down Control – all blocks ON (0x00 = nothing powered down)
+    lut[6]  = 16'h0C00;
+    // R7: Digital Audio Interface – I2S, 16-bit, Master mode
+    //     0x4E = [6:0]=100 1110 → Format=I2S, WL=16bit, Master=1
+    lut[7]  = 16'h0E4E;
+    // R8: Sampling Control – Normal mode, 44.1 kHz (MCLK=18.432 MHz)
+    //     0x20 = SR=0001,BOSR=0,USB/NORM=0  → 44.1 kHz
+    lut[8]  = 16'h1020;
+    // R9: Active Control – activate
+    lut[9]  = 16'h1201;
+    // R15: Reset – send 0 to reset (optional, done first in some designs)
+    lut[10] = 16'h1E00;
+end
+
+// ---------------------------------------------------------------------------
+// Clock divider: 50 MHz → ~100 kHz I2C clock (500 cycles per half-period)
+// ---------------------------------------------------------------------------
+localparam CLK_DIV = 250;   // half-period in 50MHz cycles → 100 kHz
+reg [8:0]  clk_cnt;
+reg        clk_en;   // single-cycle pulse at each I2C half-bit boundary
+
+always @(posedge iCLK or negedge iRST_N) begin
+    if (!iRST_N) begin
+        clk_cnt <= 0;
+        clk_en  <= 0;
+    end else begin
+        clk_en <= 0;
+        if (clk_cnt == CLK_DIV - 1) begin
+            clk_cnt <= 0;
+            clk_en  <= 1;
+        end else begin
+            clk_cnt <= clk_cnt + 1;
+        end
+    end
+end
+
+// ---------------------------------------------------------------------------
+// I2C bit-bang state machine
+// States: IDLE → START → ADDR(7b) → ACK → REG_H(8b) → ACK2 → REG_L(8b)
+//         → ACK3 → STOP → NEXT (advance register index)
+// ---------------------------------------------------------------------------
+localparam  S_IDLE    = 4'd0,
+            S_START   = 4'd1,
+            S_ADDR    = 4'd2,
+            S_ACK1    = 4'd3,
+            S_DATA_H  = 4'd4,
+            S_ACK2    = 4'd5,
+            S_DATA_L  = 4'd6,
+            S_ACK3    = 4'd7,
+            S_STOP    = 4'd8,
+            S_DONE    = 4'd9;
+
+reg [3:0]  state;
+reg [3:0]  reg_idx;     // which register we are sending
+reg [3:0]  bit_idx;     // which bit within the current byte
+reg        sdat_oe;     // 1 = drive, 0 = release (high-Z for ACK)
+reg        sdat_out;
+
+assign I2C_SDAT = sdat_oe ? sdat_out : 1'bz;
+
+always @(posedge iCLK or negedge iRST_N) begin
+    if (!iRST_N) begin
+        state    <= S_IDLE;
+        reg_idx  <= 0;
+        bit_idx  <= 7;
+        I2C_SCLK <= 1;
+        sdat_oe  <= 1;
+        sdat_out <= 1;
+    end else if (clk_en) begin
+        case (state)
+
+        S_IDLE: begin
+            I2C_SCLK <= 1;
+            sdat_out <= 1;
+            sdat_oe  <= 1;
+            if (reg_idx < NUM_REGS)
+                state <= S_START;
+        end
+
+        S_START: begin
+            // SDA falls while SCL is high
+            sdat_out <= 0;
+            I2C_SCLK <= 1;
+            state    <= S_ADDR;
+            bit_idx  <= 7;
+        end
+
+        S_ADDR: begin
+            // 7-bit address + write bit (0)
+            I2C_SCLK <= ~I2C_SCLK;
+            if (!I2C_SCLK) begin  // falling edge → set data
+                if (bit_idx > 0) begin
+                    sdat_out <= WM8731_ADDR[bit_idx-1];
+                    bit_idx  <= bit_idx - 1;
+                end else begin
+                    sdat_out <= 0;  // R/W = write
+                    state    <= S_ACK1;
+                    bit_idx  <= 7;
+                end
+            end
+        end
+
+        S_ACK1: begin
+            I2C_SCLK <= ~I2C_SCLK;
+            sdat_oe  <= !I2C_SCLK;  // release during SCL high (ACK from codec)
+            if (!I2C_SCLK) begin
+                sdat_oe  <= 1;
+                state    <= S_DATA_H;
+                bit_idx  <= 7;
+            end
+        end
+
+        S_DATA_H: begin
+            // High byte of register word [15:8]
+            I2C_SCLK <= ~I2C_SCLK;
+            if (!I2C_SCLK) begin
+                sdat_out <= lut[reg_idx][15 - (7 - bit_idx)];
+                if (bit_idx == 0) begin
+                    state   <= S_ACK2;
+                    bit_idx <= 7;
+                end else
+                    bit_idx <= bit_idx - 1;
+            end
+        end
+
+        S_ACK2: begin
+            I2C_SCLK <= ~I2C_SCLK;
+            sdat_oe  <= !I2C_SCLK;
+            if (!I2C_SCLK) begin
+                sdat_oe  <= 1;
+                state    <= S_DATA_L;
+                bit_idx  <= 7;
+            end
+        end
+
+        S_DATA_L: begin
+            // Low byte of register word [7:0]
+            I2C_SCLK <= ~I2C_SCLK;
+            if (!I2C_SCLK) begin
+                sdat_out <= lut[reg_idx][7 - (7 - bit_idx)];
+                if (bit_idx == 0) begin
+                    state   <= S_ACK3;
+                    bit_idx <= 7;
+                end else
+                    bit_idx <= bit_idx - 1;
+            end
+        end
+
+        S_ACK3: begin
+            I2C_SCLK <= ~I2C_SCLK;
+            sdat_oe  <= !I2C_SCLK;
+            if (!I2C_SCLK) begin
+                sdat_oe  <= 1;
+                state    <= S_STOP;
+            end
+        end
+
+        S_STOP: begin
+            // SCL rises, then SDA rises
+            sdat_out <= 0;
+            I2C_SCLK <= 1;
+            state    <= S_IDLE;
+            reg_idx  <= reg_idx + 1;
+        end
+
+        S_DONE: begin
+            I2C_SCLK <= 1;
+            sdat_out <= 1;
+        end
+
+        default: state <= S_IDLE;
+        endcase
+    end
+end
+
+endmodule

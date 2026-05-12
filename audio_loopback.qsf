@@ -1,0 +1,51 @@
+# =============================================================================
+# audio_loopback.qsf
+# Pin assignments for the Altera DE2 (Cyclone II EP2C35F672C6)
+# Audio loopback project
+# =============================================================================
+
+set_global_assignment -name FAMILY "Cyclone II"
+set_global_assignment -name DEVICE EP2C35F672C6
+set_global_assignment -name TOP_LEVEL_ENTITY audio_loopback
+set_global_assignment -name PROJECT_REVISION audio_loopback
+
+# ── Source files ─────────────────────────────────────────────────────────────
+set_global_assignment -name VERILOG_FILE audio_loopback.v
+set_global_assignment -name VERILOG_FILE i2s_receiver.v
+set_global_assignment -name VERILOG_FILE i2s_transmitter.v
+set_global_assignment -name VERILOG_FILE i2c_av_config.v
+
+# ── Clocks ───────────────────────────────────────────────────────────────────
+set_location_assignment PIN_N2  -to CLOCK_50
+set_location_assignment PIN_D13 -to CLOCK_27
+
+# ── Keys (active-low push-buttons) ───────────────────────────────────────────
+set_location_assignment PIN_G26 -to KEY[0]
+set_location_assignment PIN_N23 -to KEY[1]
+set_location_assignment PIN_P23 -to KEY[2]
+set_location_assignment PIN_W26 -to KEY[3]
+
+# ── I2C (Audio/Video codec) ───────────────────────────────────────────────────
+set_location_assignment PIN_A6  -to I2C_SCLK
+set_location_assignment PIN_B6  -to I2C_SDAT
+
+# ── Audio codec (WM8731) ──────────────────────────────────────────────────────
+set_location_assignment PIN_B7  -to AUD_ADCLRCK
+set_location_assignment PIN_A7  -to AUD_ADCDAT
+set_location_assignment PIN_C8  -to AUD_DACLRCK
+set_location_assignment PIN_B8  -to AUD_DACDAT
+set_location_assignment PIN_A8  -to AUD_XCK
+set_location_assignment PIN_C7  -to AUD_BCLK
+
+# ── I/O standards ─────────────────────────────────────────────────────────────
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to CLOCK_50
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to CLOCK_27
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to KEY[0]
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to I2C_SCLK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to I2C_SDAT
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to AUD_ADCLRCK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to AUD_ADCDAT
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to AUD_DACLRCK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to AUD_DACDAT
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to AUD_XCK
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to AUD_BCLK
